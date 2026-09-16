@@ -35,7 +35,7 @@ export default function MovieCard({ movie }) {
     try {
       await Promise.all([
         queryClient.prefetchQuery({
-          queryKey: ['movie', movieIdStr],
+          queryKey: ['  ', movieIdStr],
           queryFn: () => getMovieDetails(movie.id),
           staleTime: 1000 * 60 * 5,
         }),

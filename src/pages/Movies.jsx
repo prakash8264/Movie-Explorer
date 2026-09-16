@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Search, RotateCcw, SlidersHorizontal } from 'lucide-react';
-import { useMovieGenres, useDiscoverMovies } from '../hooks/useMovies';
-import { useSearchMovies } from '../hooks/useSearchMovies';
+import { useMovieGenres, useInfiniteDiscoverMovies } from '../hooks/useMovies';
+import { useInfiniteSearchMovies } from '../hooks/useSearchMovies';
+// INFINITE SCROLL: Import the new IntersectionObserver hook.
+// WHAT IS DONE: Added to auto-fetch the next page when the bottom sentinel scrolls into view.
+import { useInfiniteScroll } from '../hooks/useInfiniteScroll';
 import MovieGrid from '../components/movie/MovieGrid';
-import Pagination from '../components/common/Pagination';
+import MovieSkeleton from '../components/movie/MovieSkeleton';
 import ErrorMessage from '../components/common/ErrorMessage';
 
 export default function Movies() {
@@ -14,7 +17,10 @@ export default function Movies() {
   const genreParam = searchParams.get('genre') || '';
   const yearParam = searchParams.get('year') || '';
   const sortParam = searchParams.get('sort') || 'popularity.desc';
-  const pageParam = parseInt(searchParams.get('page') || '1', 10);
+  // INFINITE SCROLL: Removed the ?page URL param.
+  // WHAT IS DONE: pageParam was deleted because React Query's useInfiniteQuery now owns
+  // pagination internally via pageParam. URL keeps only q/genre/year/sort so links stay
+  // shareable and changing filters auto-resets the infinite list to page 1.
 
   const [searchInput, setSearchInput] = useState(queryParam);
 
@@ -22,16 +28,60 @@ export default function Movies() {
 
   const isSearching = queryParam.trim().length > 0;
 
-  const searchQuery = useSearchMovies(queryParam, pageParam);
-  const discoverQuery = useDiscoverMovies({
+  // INFINITE SCROLL: Switched from useQuery (single page) to useInfiniteQuery hooks.
+  // WHAT IS DONE: Both hooks reuse the same TMDB services (searchMovies/discoverMovies)
+  // but accumulate pages in data.pages. Old single-page hooks are kept in the codebase
+  // untouched; this page now uses the infinite variants.
+  const searchQuery = useInfiniteSearchMovies(queryParam);
+  const discoverQuery = useInfiniteDiscoverMovies({
     genre: genreParam,
     year: yearParam,
     sort: sortParam,
-    page: pageParam,
   });
 
   const activeQuery = isSearching ? searchQuery : discoverQuery;
-  const { data, isLoading, isError, error, refetch } = activeQuery;
+  // INFINITE SCROLL: Destructure infinite-query fields instead of single-page data.
+  // WHAT IS DONE: fetchNextPage/hasNextPage/isFetchingNextPage replace the old
+  // handlePageChange + <Pagination/>. refetch is kept for the error retry button.
+  const {
+    data,
+    isLoading,
+    isError,
+    error,
+    refetch,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = activeQuery;
+
+  // INFINITE SCROLL: Flatten all fetched pages into one movie list.
+  // WHAT IS DONE: data.pages is an array of TMDB responses; flatMap merges their
+  // results so <MovieGrid/> receives a single growing array. A Map dedupes by id
+  // in case TMDB overlaps items across pages.
+  const movies = useMemo(() => {
+    const all = data?.pages?.flatMap((p) => p.results ?? []) ?? [];
+    return Array.from(new Map(all.map((m) => [m.id, m])).values());
+  }, [data]);   
+
+  // INFINITE SCROLL: Total result count for the footer status line.
+  // WHAT IS DONE: Added to show "Showing X of Y movies" since the old
+  // "Page 1 of 500" label from Pagination no longer exists.
+  const totalResults = data?.pages?.[0]?.total_results ?? 0;
+
+  // INFINITE SCROLL: Auto-load trigger via IntersectionObserver.
+  // WHAT IS DONE: Added sentinel ref; when the bottom sentinel div enters the
+  // viewport (600px early), the hook calls fetchNextPage() if more pages exist
+  // and no fetch is already running.
+  const sentinelRef = useInfiniteScroll({ fetchNextPage, hasNextPage, isFetchingNextPage });
+
+  // INFINITE SCROLL: Scroll to top when filters/search change.
+  // WHAT IS DONE: Added because the old handlePageChange scrolled on every page click.
+  // Now scrolling only happens on filter/search change (pages append below, so no scroll
+  // on next-page fetch). Query keys already reset pages automatically.
+  const filterKey = `${queryParam}|${genreParam}|${yearParam}|${sortParam}`;
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, [filterKey]);
 
   const updateParams = (newParams) => {
     const next = new URLSearchParams(searchParams);
@@ -42,35 +92,38 @@ export default function Movies() {
         next.delete(key);
       }
     });
+    // INFINITE SCROLL: Ensure stale ?page never lingers in the URL.
+    // WHAT IS DONE: Added cleanup so old bookmarked ?page=3 links don't affect the
+    // infinite list; pagination state now lives only in React Query.
+    next.delete('page');
     setSearchParams(next);
   };
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
-    updateParams({ q: searchInput.trim(), page: 1 });
+    updateParams({ q: searchInput.trim() });
   };
 
   const handleClearSearch = () => {
     setSearchInput('');
-    updateParams({ q: '', page: 1 });
+    updateParams({ q: '' });
   };
 
   const handleGenreChange = (e) => {
-    updateParams({ genre: e.target.value, page: 1 });
+    updateParams({ genre: e.target.value });
   };
 
   const handleSortChange = (e) => {
-    updateParams({ sort: e.target.value, page: 1 });
+    updateParams({ sort: e.target.value });
   };
 
   const handleYearChange = (e) => {
-    updateParams({ year: e.target.value, page: 1 });
+    updateParams({ year: e.target.value });
   };
 
-  const handlePageChange = (newPage) => {
-    updateParams({ page: newPage });
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+  // INFINITE SCROLL: Removed handlePageChange + <Pagination/>.
+  // WHAT IS DONE: Deleted the click-to-change-page handler (which set ?page and
+  // scrolled to top) because next pages now append automatically via fetchNextPage.
 
   const handleResetFilters = () => {
     setSearchInput('');
@@ -197,7 +250,7 @@ export default function Movies() {
       {isError && <ErrorMessage message={error?.message} onRetry={refetch} />}
 
       <MovieGrid
-        movies={data?.results}
+        movies={movies}
         isLoading={isLoading}
         emptyMessage={
           isSearching
@@ -206,12 +259,41 @@ export default function Movies() {
         }
       />
 
-      {!isLoading && data?.total_pages > 1 && (
-        <Pagination
-          page={pageParam}
-          totalPages={data.total_pages}
-          onPageChange={handlePageChange}
-        />
+      {/* INFINITE SCROLL: Bottom status + auto-load sentinel replacing <Pagination/>.
+          WHAT IS DONE: Replaced the "Page X of Y + numbered buttons" block with:
+          1) a count line ("Showing X of Y"),
+          2) an empty sentinel div observed by useInfiniteScroll to auto-fetch,
+          3) a skeleton row while the next page loads,
+          4) a manual "Load more" fallback button + an end-of-list message. */}
+      {!isLoading && !isError && movies.length > 0 && (
+        <div className="py-8 border-t border-cinema-border space-y-6">
+          <p className="text-xs text-cinema-muted font-mono text-center">
+            Showing <span className="text-slate-100 font-bold">{movies.length}</span> of{' '}
+            <span className="text-slate-100 font-bold">{totalResults}</span> movies
+          </p>
+
+          {/* Sentinel element watched by the IntersectionObserver */}
+          <div ref={sentinelRef} className="h-2" />
+
+          {isFetchingNextPage && <MovieSkeleton count={5} />}
+
+          {!isFetchingNextPage && hasNextPage && (
+            <div className="text-center">
+              <button
+                onClick={() => fetchNextPage()}
+                className="px-6 py-2.5 bg-cinema-panel hover:bg-cinema-surface text-slate-200 text-xs font-semibold rounded-xl border border-cinema-border hover:border-gold-500/30 transition-colors cursor-pointer"
+              >
+                Load more
+              </button>
+            </div>
+          )}
+
+          {!hasNextPage && (
+            <p className="text-xs text-cinema-muted text-center italic">
+              You&apos;ve reached the end — all {movies.length} movies loaded.
+            </p>
+          )}
+        </div>
       )}
     </div>
   );

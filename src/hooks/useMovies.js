@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useInfiniteQuery } from '@tanstack/react-query';
 import {
   getTrendingMovies,
   getPopularMovies,
@@ -57,5 +57,23 @@ export function useDiscoverMovies({ genre, year, sort, page = 1 }) {
   return useQuery({
     queryKey: ['movies', 'discover', { genre, year, sort, page }],
     queryFn: () => discoverMovies({ genre, year, sort, page }),
+  });
+}
+
+// INFINITE SCROLL: Infinite version of discover query using useInfiniteQuery.
+// WHAT IS DONE: Same discoverMovies service is reused, but page is driven by
+// React Query's pageParam instead of a URL ?page param. queryKey omits page so
+// changing filters auto-resets pages. getNextPageParam reads TMDB's
+// page/total_pages (capped at 500 like Pagination) to decide if more pages exist.
+export function useInfiniteDiscoverMovies({ genre, year, sort }) {
+  return useInfiniteQuery({
+    queryKey: ['movies', 'discover', 'infinite', { genre, year, sort }],
+    queryFn: ({ pageParam = 1 }) => discoverMovies({ genre, year, sort, page: pageParam }),
+    initialPageParam: 1,
+    getNextPageParam: (lastPage) => {
+      const currentPage = lastPage?.page ?? 1;
+      const totalPages = Math.min(lastPage?.total_pages ?? 1, 500);
+      return currentPage < totalPages ? currentPage + 1 : undefined;
+    },
   });
 }
